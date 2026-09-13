@@ -6,6 +6,92 @@
 <title>Stories - Escala</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+
+<!-- Firebase SDK -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+  import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, getDocs, query, where } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore.js";
+
+  // ── COLE AQUI A CONFIGURAÇÃO DO SEU FIREBASE ──────────────────────────────
+  // Crie um projeto gratuito em console.firebase.google.com → Add app → Web
+  // Copie o objeto firebaseConfig que o Firebase gerar e cole aqui:
+  const firebaseConfig = {
+    apiKey: "AIzaSyDAyq4XajO1Ut1RDuzsBFa-wMQxZX_mTSc",
+    authDomain: "escalaapp-8a51b.firebaseapp.com",
+    projectId: "escalaapp-8a51b",
+    storageBucket: "escalaapp-8a51b.firebasestorage.app",
+    messagingSenderId: "172173836500",
+    appId: "1:172173836500:web:bf120913be864160d87b41",
+    measurementId: "G-GQN91R474T"
+  };
+  // ─────────────────────────────────────────────────────────────────────────
+
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+
+  // Camada de compatibilidade: mesma interface do window.storage do Claude
+  // mas gravando/lendo no Firestore.
+  // Chaves com "/" são inválidas no Firestore — substituímos por "__"
+  function sanitizeKey(k) { return k.replace(/\//g, "__").replace(/:/g, "--"); }
+
+  // shared=true  → coleção "shared"  (todos os usuários leem/escrevem)
+  // shared=false → coleção "personal" + prefixo deviceId (dados locais por dispositivo)
+  const deviceId = (() => {
+    let id = localStorage.getItem("_esc_device");
+    if (!id) { id = "dev_" + Math.random().toString(36).slice(2); localStorage.setItem("_esc_device", id); }
+    return id;
+  })();
+
+  function colAndId(key, shared) {
+    const safeKey = sanitizeKey(key);
+    if (shared) return { colName: "shared", docId: safeKey };
+    return { colName: "personal", docId: deviceId + "__" + safeKey };
+  }
+
+  window.storage = {
+    async get(key, shared) {
+      try {
+        const { colName, docId } = colAndId(key, shared);
+        const snap = await getDoc(doc(db, colName, docId));
+        if (!snap.exists()) throw new Error("not found");
+        return { key, value: snap.data().value, shared };
+      } catch(e) { throw e; }
+    },
+
+    async set(key, value, shared) {
+      const { colName, docId } = colAndId(key, shared);
+      await setDoc(doc(db, colName, docId), { value, key, updatedAt: Date.now() });
+      return { key, value, shared };
+    },
+
+    async delete(key, shared) {
+      const { colName, docId } = colAndId(key, shared);
+      await deleteDoc(doc(db, colName, docId));
+      return { key, deleted: true, shared };
+    },
+
+    async list(prefix, shared) {
+      // Firestore não tem "startsWith" nativo — buscamos por prefixo com range
+      const safePrefix = sanitizeKey(prefix);
+      const colName = shared ? "shared" : "personal";
+      // Para personal, adiciona deviceId ao prefixo
+      const searchPrefix = shared ? safePrefix : deviceId + "__" + safePrefix;
+      const searchEnd = searchPrefix.slice(0, -1) + String.fromCharCode(searchPrefix.charCodeAt(searchPrefix.length - 1) + 1);
+      const q = query(
+        collection(db, colName),
+        where("key", ">=", prefix),
+        where("key", "<", prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1))
+      );
+      const snap = await getDocs(q);
+      const keys = snap.docs.map(d => d.data().key).filter(k => k && k.startsWith(prefix));
+      return { keys, prefix, shared };
+    }
+  };
+
+  console.log("✅ Firebase conectado e storage pronto");
+  window._firebaseReady = true;
+  document.dispatchEvent(new Event("firebase-ready"));
+</script>
 <style>
   :root {
     --grad: #111111;
@@ -1455,7 +1541,23 @@ function bindMemberAgenda() {
 }
 
 /* ===================== INIT ===================== */
-render();
+// Aguarda o Firebase estar pronto antes de iniciar o app.
+// No Claude.ai o window.storage já existe, então o evento firebase-ready
+// nunca dispara — mas window.storage já está lá e o render() é chamado direto.
+if (window.storage) {
+  render();
+} else {
+  document.addEventListener("firebase-ready", () => render(), { once: true });
+  setTimeout(() => {
+    if (!window.storage) {
+      document.getElementById("app").innerHTML = `
+        <div style="padding:40px; text-align:center; font-family:sans-serif; background:#000; min-height:100vh; color:white;">
+          <p style="font-size:18px; color:#f66;">⚠️ Banco de dados não conectado.</p>
+          <p style="color:#aaa; font-size:14px; margin-top:8px;">Configure o Firebase no arquivo HTML e faça o deploy novamente.</p>
+        </div>`;
+    }
+  }, 5000);
+}
 </script>
 </body>
 </html>
