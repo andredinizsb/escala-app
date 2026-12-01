@@ -212,6 +212,25 @@
     color:#1b4fd6; text-decoration:none; font-size:13px; font-weight:600;
   }
   .modal .closeBtn { margin-top:12px; background:#eee; border:none; padding:9px 14px; border-radius:6px; cursor:pointer; width:100%; font-weight:600;}
+  .shareOpt {
+    display:flex; align-items:center; gap:12px; width:100%; text-align:left; background:#f6f6f6; border:1px solid #e6e6e6;
+    border-radius:12px; padding:14px; margin:8px 0; cursor:pointer; font-family:inherit;
+  }
+  .shareOpt:active { transform:scale(0.98); }
+  .shareOpt .ico { font-size:24px; }
+  .shareOpt b { display:block; font-size:15px; color:#111; }
+  .shareOpt small { color:#777; font-size:12px; }
+  .sharePreview { max-height:55vh; overflow:auto; border:1px solid #eee; border-radius:8px; background:#fafafa; }
+  .sharePreview img { width:100%; display:block; }
+  .shareMain { width:100%; background:#111; color:white; border:none; border-radius:10px; padding:13px; font-size:15px; font-weight:700; cursor:pointer; margin-top:12px; }
+  .shareSec { display:block; text-align:center; width:100%; background:white; color:#111; border:1px solid #111; border-radius:10px; padding:11px; font-size:14px; font-weight:600; margin-top:8px; text-decoration:none; box-sizing:border-box; }
+  .exportEscala { background:white; padding:18px; font-family:'Segoe UI',Arial,sans-serif; }
+  .exportEscala table.escala { min-width:0; width:100%; }
+  .exportEscala table.escala caption { font-size:20px; padding:10px; }
+  .exportEscala table.escala th { font-size:15px; padding:8px; }
+  .exportEscala table.escala td { font-size:14px; padding:8px 9px; height:58px; min-width:0; }
+  .exportEscala table.escala .verse-row td { font-size:14px; padding:14px 20px; }
+  .exportEscala .rodape { text-align:center; font-size:12px; color:#999; margin-top:12px; }
 
   .adminPanel { max-width:480px; margin:0 auto; padding: 18px; }
   .adminPanel .box { background:white; border-radius:10px; padding:18px; box-shadow:0 1px 4px rgba(0,0,0,0.08); margin-bottom:16px;}
@@ -304,6 +323,10 @@ let state = {
   avisoAtual: null,          // registro já enviado pro líder neste mês (se houver)
   modoAvisoEdicao: true,     // true = mostra calendário editável; false = mostra resumo "já enviado"
   mostrarConfirmWhatsapp: false, // true = mostra modal "deseja enviar via WhatsApp?"
+  shareMenuDe: null,        // chave da escala cujo menu "Compartilhar" está aberto
+  shareGerando: false,      // gerando a imagem
+  sharePreview: null,       // { url, nome, titulo, texto } imagem pronta para compartilhar
+  shareErro: "",
   mostrandoDirecionamentosDe: null, // chave da escala cujo modal de direcionamentos está aberto
   direcionamentoPdfCarregado: null, // { nome, dataUri } do PDF buscado sob demanda
   carregandoDirecionamentoPdf: false,
@@ -360,8 +383,10 @@ function parseEscala(texto) {
   //    um único regex baseado em transição de case falha quando o pdf.js
   //    retorna nomes como "Anna Laura" (a → L é ambíguo com fim de tipo).
 
-  const reComTraco = /(\d{2})\/(\d{2})\s+([A-Za-zÀ-ú]+(?:-[Ff]eira)?)\s+([A-ZÁÉÍÓÚÀÈÌ\u00C0-\u00FF][A-ZÁÉÍÓÚÀÈÌ\u00C0-\u00FF\s]*?)\s+-\s+([^\n]+?)(?=\s*\d{2}\/\d{2}|$)/g;
-  const reSemTraco = /(\d{2})\/(\d{2})\s+([A-Za-zÀ-ú]+(?:-[Ff]eira)?)\s+(CELEBRA[ÇC][AÃ]O\s+C[12])\s+([A-Za-zÀ-ú\u00C0-\u00FF][^\n]+?)(?=\s*\d{2}\/\d{2}|$)/gi;
+  // O nome do evento pode ter letras maiúsculas, números e pontuação comum
+  // (ex.: "CONF. INTENSITY", "ALIVE 2.0", "PRÉ-CONF", "CULTO (ESPECIAL)").
+  const reComTraco = /(\d{2})\/(\d{2})\s+([A-Za-zÀ-ú]+(?:-[Ff]eira)?)\s+([A-ZÀ-Ý0-9][A-ZÀ-Ý0-9\s.,&'’\/()+:!?ºª–-]*?)\s+-\s+([^\n]+?)(?=\s*\d{2}\/\d{2}|$)/gm;
+  const reSemTraco = /(\d{2})\/(\d{2})\s+([A-Za-zÀ-ú]+(?:-[Ff]eira)?)\s+(CELEBRA[ÇC][AÃ]O\s+C[12])\s+([A-Za-zÀ-ú\u00C0-\u00FF][^\n]+?)(?=\s*\d{2}\/\d{2}|$)/gim;
 
   const eventosMap = {}; // chave "dia-tipo" para deduplicar
   const addEvento = (dd, mm, diaSemana, tipo, pessoas) => {
@@ -704,7 +729,7 @@ function listaDeMembros() {
       (ev.pessoas || "").split(",").forEach(p => {
         const nome = primeiroNome(p);
         const k = chaveNome(nome);
-        if (!k) return;
+        if (!k || !/[a-z]/.test(k)) return; // ignora "-" (evento sem ninguém escalado)
         const g = nome.charAt(0).toUpperCase() + nome.slice(1);
         grafias[k] = grafias[k] || {};
         grafias[k][g] = (grafias[k][g] || 0) + 1;
@@ -966,79 +991,116 @@ function construirCardPessoalHtml(escala, membro, eventosMembro) {
     </div>`;
 }
 
-async function compartilharEscalaPessoal(chave, btnEl) {
-  const escala = state.publishedList.find(e => e.chave === chave);
+// Imagem da escala INTEIRA: monta a tabela fora da tela, numa largura que cabe
+// todas as colunas (no celular a tabela do feed fica cortada e com rolagem lateral).
+function construirEscalaInteiraHtml(escala) {
+  const nCols = montarGrade(escala.eventos || [], escala.mesNum, escala.anoNum).colunas.length;
+  const largura = Math.max(560, nCols * 160);
+  return `
+    <div class="exportEscala" style="width:${largura}px;">
+      ${renderTabelaHTML(escala, escala.verso || "")}
+      <div class="rodape">Igreja Amor e Cuidado Valparaíso</div>
+    </div>`;
+}
+
+let arquivoCompartilhar = null; // File da imagem pronta (fica fora do state)
+
+function abrirMenuCompartilhar(chave) {
+  state.shareMenuDe = chave; state.sharePreview = null; state.shareGerando = false; state.shareErro = "";
+  render();
+}
+
+function fecharMenuCompartilhar() {
+  if (state.sharePreview && state.sharePreview.url) URL.revokeObjectURL(state.sharePreview.url);
+  arquivoCompartilhar = null;
+  state.shareMenuDe = null; state.sharePreview = null; state.shareGerando = false; state.shareErro = "";
+  render();
+}
+
+async function gerarImagemCompartilhar(tipo) {
+  const escala = state.publishedList.find(e => e.chave === state.shareMenuDe);
   if (!escala) return;
-  const eventosMembro = eventosDoMembro(escala, state.membro);
   if (typeof html2canvas === "undefined") {
-    alert("Não foi possível carregar o gerador de imagem. Verifique sua conexão e tente novamente.");
-    return;
+    state.shareErro = "Não foi possível carregar o gerador de imagem. Verifique sua conexão e tente novamente.";
+    render(); return;
   }
-  const htmlOriginal = btnEl.innerHTML;
-  btnEl.textContent = "Gerando imagem...";
-  btnEl.disabled = true;
+  state.shareGerando = true; state.shareErro = ""; render();
 
   const holder = document.createElement("div");
-  holder.style.cssText = "position:fixed; left:-9999px; top:0;";
-  holder.innerHTML = construirCardPessoalHtml(escala, state.membro, eventosMembro);
+  holder.style.cssText = "position:fixed; left:-10000px; top:0;";
+  holder.innerHTML = tipo === "inteira"
+    ? construirEscalaInteiraHtml(escala)
+    : construirCardPessoalHtml(escala, state.membro, eventosDoMembro(escala, state.membro));
   document.body.appendChild(holder);
-
   try {
-    const canvas = await html2canvas(holder.firstElementChild, {
-      scale: 2, backgroundColor: "#ffffff", useCORS: true, allowTaint: true, logging: false
+    const alvo = holder.firstElementChild;
+    const canvas = await html2canvas(alvo, {
+      scale: 2, backgroundColor: "#ffffff", useCORS: true, allowTaint: true, logging: false,
+      width: alvo.scrollWidth, height: alvo.scrollHeight, windowWidth: alvo.scrollWidth + 40
     });
-    document.body.removeChild(holder);
-
     const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
-    const nomeArquivo = `escala-${chaveMembro(state.membro)}-${escala.chave}.png`;
-    const file = new File([blob], nomeArquivo, { type: "image/png" });
-
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({
-        files: [file],
-        title: "Minha escala",
-        text: `Minha escala de ${escala.mesAno} — ${state.membro}`
-      });
-    } else {
-      // Sem suporte a compartilhamento nativo: baixa/abre a imagem pra pessoa encaminhar manualmente.
-      const dataUrl = canvas.toDataURL("image/png");
-      const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-      if (isMobile) {
-        const win = window.open();
-        if (win) {
-          win.document.write(`
-            <!DOCTYPE html><html><head><meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Minha escala</title>
-            <style>
-              body{margin:0;background:#111;display:flex;flex-direction:column;align-items:center;}
-              img{width:100%;height:auto;display:block;}
-              p{color:#eee;font-family:sans-serif;text-align:center;padding:12px;font-size:14px;margin:0;}
-            </style></head>
-            <body>
-              <p>Toque e segure a imagem para salvar ou compartilhar</p>
-              <img src="${dataUrl}">
-            </body></html>`);
-          win.document.close();
-        }
-      } else {
-        const link = document.createElement("a");
-        link.download = nomeArquivo;
-        link.href = dataUrl;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      }
-    }
+    const min = chaveMembro(ministerioAtual().nome).toLowerCase();
+    const nome = tipo === "inteira"
+      ? `escala-${min}-${escala.chave}.png`
+      : `escala-${chaveMembro(state.membro)}-${escala.chave}.png`;
+    arquivoCompartilhar = new File([blob], nome, { type: "image/png" });
+    state.sharePreview = {
+      url: URL.createObjectURL(blob), nome,
+      titulo: tipo === "inteira" ? `Escala ${escala.ministerio} — ${escala.mesAno}` : "Minha escala",
+      texto: tipo === "inteira" ? `Escala ${escala.ministerio} de ${escala.mesAno}` : `Minha escala de ${escala.mesAno} — ${state.membro}`
+    };
   } catch (e) {
     console.error(e);
-    if (holder.parentNode) document.body.removeChild(holder);
-    if (!(e && e.name === "AbortError")) {
-      alert("Não foi possível gerar a imagem agora. Tente novamente.");
-    }
+    state.shareErro = "Não foi possível gerar a imagem agora. Tente novamente.";
   }
-  btnEl.innerHTML = htmlOriginal;
-  btnEl.disabled = false;
+  if (holder.parentNode) document.body.removeChild(holder);
+  state.shareGerando = false;
+  render();
+}
+
+// Chamado direto no toque do botão (sem esperar nada antes), senão o celular bloqueia o menu de compartilhar.
+function compartilharImagemPronta() {
+  const p = state.sharePreview;
+  if (!p || !arquivoCompartilhar) return;
+  if (navigator.canShare && navigator.canShare({ files: [arquivoCompartilhar] })) {
+    navigator.share({ files: [arquivoCompartilhar], title: p.titulo, text: p.texto }).catch(e => {
+      if (!(e && e.name === "AbortError")) { state.shareErro = "Não deu para abrir o compartilhamento. Use \"Baixar imagem\" ou toque e segure na imagem."; render(); }
+    });
+  } else {
+    const a = document.createElement("a");
+    a.href = p.url; a.download = p.nome;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  }
+}
+
+function renderModalCompartilhar() {
+  const escala = state.publishedList.find(e => e.chave === state.shareMenuDe);
+  if (!escala) return "";
+  let corpo;
+  if (state.shareGerando) {
+    corpo = `<p style="text-align:center; padding:30px 0; color:#555;">Gerando imagem...</p>`;
+  } else if (state.sharePreview) {
+    const p = state.sharePreview;
+    corpo = `
+      <div class="sharePreview"><img src="${p.url}" alt="${p.titulo}"></div>
+      <p class="smallmuted" style="text-align:center; margin:8px 0 0 0;">Você também pode tocar e segurar na imagem para salvar.</p>
+      <div class="errormsg" style="text-align:center;">${state.shareErro || ""}</div>
+      <button class="shareMain" id="btnShareAgora">Compartilhar</button>
+      <a class="shareSec" href="${p.url}" download="${p.nome}">Baixar imagem</a>`;
+  } else {
+    corpo = `
+      <button class="shareOpt" data-share="inteira"><span class="ico">🗓️</span><span><b>A escala inteira</b><small>Imagem com a tabela completa do mês</small></span></button>
+      <button class="shareOpt" data-share="minha"><span class="ico">👤</span><span><b>A minha escala</b><small>Só os dias de ${state.membro}</small></span></button>
+      <div class="errormsg" style="text-align:center;">${state.shareErro || ""}</div>`;
+  }
+  return `
+    <div class="modalOverlay" id="shareModalOverlay">
+      <div class="modal">
+        <h3>Compartilhar — ${escala.mesAno}</h3>
+        ${corpo}
+        <button class="closeBtn" id="btnFecharShare">${state.sharePreview ? "Fechar" : "Cancelar"}</button>
+      </div>
+    </div>`;
 }
 
 function abrirModalAgenda(escalaChave) {
@@ -1371,7 +1433,8 @@ function renderFeed() {
     ${banner}
     <div class="screen">${posts}</div>
     ${modal}
-    ${modalDirecionamentos}`;
+    ${modalDirecionamentos}
+    ${state.shareMenuDe ? renderModalCompartilhar() : ""}`;
 }
 
 function renderModalDirecionamentos(chave) {
@@ -1439,7 +1502,7 @@ function bindFeed() {
     btn.onclick = () => abrirModalAgenda(btn.getAttribute("data-chave"));
   });
   document.querySelectorAll('[data-action="compartilhar"]').forEach(btn => {
-    btn.onclick = () => compartilharEscalaPessoal(btn.getAttribute("data-chave"), btn);
+    btn.onclick = () => abrirMenuCompartilhar(btn.getAttribute("data-chave"));
   });
   document.querySelectorAll('[data-action="direcionamentos"]').forEach(btn => {
     btn.onclick = () => abrirModalDirecionamentos(btn.getAttribute("data-chave"));
@@ -1453,6 +1516,14 @@ function bindFeed() {
   if (dirOverlay) {
     document.getElementById("btnFecharDirModal").onclick = fecharModalDirecionamentos;
     dirOverlay.addEventListener("click", (e) => { if (e.target === dirOverlay) fecharModalDirecionamentos(); });
+  }
+  const shareOverlay = document.getElementById("shareModalOverlay");
+  if (shareOverlay) {
+    document.getElementById("btnFecharShare").onclick = fecharMenuCompartilhar;
+    shareOverlay.addEventListener("click", (e) => { if (e.target === shareOverlay && !state.shareGerando) fecharMenuCompartilhar(); });
+    document.querySelectorAll("[data-share]").forEach(b => { b.onclick = () => gerarImagemCompartilhar(b.getAttribute("data-share")); });
+    const bShare = document.getElementById("btnShareAgora");
+    if (bShare) bShare.onclick = compartilharImagemPronta;
   }
 }
 
